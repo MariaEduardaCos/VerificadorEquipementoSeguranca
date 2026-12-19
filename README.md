@@ -1,176 +1,164 @@
-# 🦺 CapSafe — Verificação de Capacete de Segurança com Visão Computacional
+# CapSafe — verificação de capacete de segurança com visão computacional
 
-**Trabalho Prático N2 — Desenvolvimento de Software para Dispositivos Móveis (UniRV)**
-Aplicativo Android **Full-Stack em Kotlin**: Visão Computacional, **Inferência On-Device (YOLOv8/ONNX)** e Persistência em Servidor.
+Aplicativo Android que analisa imagens no próprio dispositivo para identificar pessoas, capacetes e cabeças sem capacete, registra o histórico das inspeções e sincroniza os resultados com uma API REST.
 
-> Tema do grupo: verificar se o trabalhador está utilizando o **capacete de segurança (EPI)**,
-> usando um dataset de capacetes do Roboflow e o modelo YOLO exportado pelo professor em `.onnx`.
+O projeto foi desenvolvido como trabalho acadêmico na UniRV e funciona como protótipo full-stack: a inferência acontece localmente com um modelo YOLOv8 exportado para ONNX, enquanto o backend armazena sessões e caixas delimitadoras para consulta posterior.
 
----
+## Problema
 
-## 1. Visão geral
+Em ambientes de trabalho, conferir manualmente o uso de equipamentos de proteção individual (EPI) pode ser repetitivo e difícil de registrar. O CapSafe explora como a visão computacional em um celular pode apoiar essa verificação, destacando visualmente as detecções e mantendo um histórico estruturado de cada análise.
 
-| Item | Descrição |
-|------|-----------|
-| **App (pasta raiz deste projeto)** | Kotlin + **Jetpack Compose** (100% Compose, sem XML Views), **Light Mode** obrigatório |
-| **Navegação** | **Bottom Navigation Bar** (`Detectar` / `Histórico`) + 4 telas (1 a 4 do enunciado) |
-| **Inferência** | **ONNX Runtime Android** — execução 100% local (CPU, com opção NNAPI), sem nuvem |
-| **Persistência local** | Room (espelha o diagrama ER: `SESSAO_INFERENCIA 1—N CAIXA_DELIMITADORA`) |
-| **Backend** | `backend/` — API REST Node.js/Express com persistência em arquivos JSON |
-| **Arquitetura** | MVVM, Coroutines, **StateFlow**, Repository (RF9) |
+Ele não substitui procedimentos formais de segurança do trabalho nem uma avaliação humana: é uma ferramenta de apoio e um protótipo acadêmico.
 
-### Cobertura dos Requisitos Funcionais (enunciado, seção 3)
+## Funcionalidades
 
-| RF | Requisito | Onde está implementado |
-|----|-----------|------------------------|
-| RF1 | Gerenciamento de modelos ONNX (embarcado ou do dispositivo) | `ui/detect/DetectViewModel.kt` (carregarModeloEmbarcado / onModelSelected), `assets/best.onnx` |
-| RF2 | Aquisição de imagens (Câmera / Galeria) | `ui/detect/DetectScreen.kt` (ActivityResultContracts.TakePicture + GetContent) |
-| RF3 | Ajuste dinâmico: Slider de confiança + filtro de classes | `DetectScreen.kt` (Slider + FilterChips), `YoloOnnxDetector.detect()` |
-| RF4 | Pipeline de inferência local on-device | `inference/YoloOnnxDetector.kt` (letterbox → CHW → ORT → NMS) |
-| RF5 | Métricas geométricas (W, H, centróide, área) | `data/model/BoundingBox.kt` (Xc = Xmin + W/2 ; Yc = Ymin + H/2 ; A = W×H) |
-| RF6 | Comunicação com backend (POST JSON automático) | `data/InferenceRepository.salvarInferencia()` + `data/remote/InferenceApi.kt` |
-| RF7 | Persistência e consulta no servidor | `backend/server.js` (coleções JSON 1-N) + `importarDoServidor()` |
-| RF8 | Histórico + detalhamento (Telas 3 e 4) | `ui/history/HistoryScreen.kt`, `ui/details/BoxDetailsScreen.kt` |
-| RF9 | Arquitetura limpa (MVVM, Coroutines, StateFlow) | `ui/detect/DetectViewModel.kt`, `ui/history/HistoryViewModel.kt` |
+- Captura de imagem pela câmera ou seleção pela galeria.
+- Inferência local com YOLOv8/ONNX, sem enviar a imagem para um serviço de nuvem.
+- Ajuste do limiar de confiança e filtro das classes exibidas.
+- Caixas delimitadoras coloridas por categoria:
+  - verde para capacete;
+  - vermelho para cabeça sem capacete;
+  - âmbar para pessoa.
+- Cálculo de largura, altura, centroide e área de cada caixa na resolução original.
+- Histórico local das sessões e tela de detalhes.
+- Envio automático dos metadados da inferência para o backend.
+- Sessões pendentes podem ser reenviadas quando o servidor voltar a ficar acessível.
+- Importação do histórico armazenado no servidor.
+- Estatísticas agregadas no backend por classe e modelo.
 
----
+## Arquitetura
 
-## 2. Dataset (Etapa 1 — Roboflow)
-
-Sugestão já alinhada ao tema (verificar com o professor — Etapa 2):
-
-- **Hard Hat Workers** — `https://universe.roboflow.com/joseph-nelson/hard-hat-workers`
-  Classes: `head`, `helmet`, `person`.
-- Alternativas: "Safety Helmet Detection" (Wenyu Lv / Roboflow Universe), "Construction Site Safety".
-
-No app, os rótulos em português são tratados assim (`data/model/BoundingBox.kt`):
-
-- `helmet` → **capacete** (conformidade, caixa verde)
-- `head` → **cabeca** (violação — trabalhador sem capacete, caixa vermelha)
-- `person` → **pessoa** (caixa âmbar)
-
-⚠️ **Importante:** a lista em `app/src/main/assets/labels.txt` deve conter os rótulos
-**na mesma ordem das classes do treinamento**. Você também pode ajustar os rótulos
-diretamente na Tela 1 (campo "Rótulos personalizados").
-
----
-
-## 3. Treinamento YOLOv8 e exportação ONNX (Etapas 3 e 4 da aula)
-
-O professor treina a rede e entrega o `best.onnx`. A exportação equivale a:
-
-```python
-from ultralytics import YOLO
-
-model = YOLO('weights/best.pt')
-model.export(format='onnx', dynamic=True, simplify=True)  # → best.onnx
+```text
+Câmera / galeria
+       │
+       ▼
+Android (Kotlin + Jetpack Compose)
+  ├─ pré-processamento: letterbox 640×640 e tensor CHW normalizado
+  ├─ ONNX Runtime: inferência YOLOv8 no dispositivo
+  ├─ pós-processamento: confiança, filtro de classes e NMS
+  ├─ Room: histórico local e sessões pendentes
+  └─ Retrofit: sincronização dos metadados
+       │
+       ▼
+Backend Node.js + Express
+  ├─ validação do payload
+  ├─ sessões e caixas em relação 1:N
+  └─ persistência em arquivo JSON
 ```
 
-O fluxo de inferência implementado no app segue a aula (*Visão Computacional e Aprendizado Profundo*):
+### Organização do código
 
+```text
+.
+├── app/
+│   └── src/main/
+│       ├── assets/                 # labels.txt; best.onnx é adicionado localmente
+│       └── java/br/unirv/capsafe/
+│           ├── data/               # modelos, Room, Retrofit e repositório
+│           ├── inference/          # pipeline ONNX, NMS e anotação visual
+│           ├── navigation/
+│           ├── ui/                 # telas Compose e ViewModels
+│           └── util/
+└── backend/
+    ├── lib/                        # regras puras de validação e agregação
+    ├── test/                       # testes automatizados do domínio
+    └── server.js                   # API REST Express
 ```
-Imagem → Letterbox 640×640 → tensor CHW [1,3,640,640] normalizado
-       → ONNX Runtime (forward pass, pesos congelados)
-       → saída [1, 4+nc, 8400] → filtro de confiança (RF3)
-       → NMS (IoU 0.45) → reescala p/ resolução original
-       → BoundingBox(W, H, Centróide, Área)  (RF5)
-```
 
----
+## Stack
 
-## 4. Configurando o modelo no app
+| Área | Tecnologias |
+|---|---|
+| Android | Kotlin, Jetpack Compose, Material 3, Navigation Compose |
+| Arquitetura mobile | MVVM, Repository, Coroutines e StateFlow |
+| Visão computacional | YOLOv8, ONNX Runtime Android e Non-Maximum Suppression (NMS) |
+| Persistência local | Room |
+| Rede | Retrofit, OkHttp e Gson |
+| Backend | Node.js e Express |
+| Testes do backend | Node.js Test Runner (`node:test`) |
 
-**Opção A (embarcado):** copie o modelo para
-`app/src/main/assets/best.onnx` e os rótulos para `app/src/main/assets/labels.txt`.
+## Como executar
 
-**Opção B (do dispositivo):** sem arquivo nos assets, abra o app e use
-**"Selecionar modelo"** na Tela 1 (RF1 — escolhe um `.onnx` do armazenamento).
+### Pré-requisitos
 
----
+- Android Studio com JDK 17.
+- Android SDK 34.
+- Emulador ou dispositivo com Android 8.0 (API 26) ou superior.
+- Node.js para executar o backend e os testes de domínio.
+- Um modelo YOLOv8 exportado para ONNX e compatível com os rótulos do projeto.
 
-## 5. Backend (Etapa 5 do enunciado)
+### 1. Backend
 
 ```bash
 cd backend
-npm install && npm run dev     # ou: bun install && bun --hot server.js
-# → http://localhost:3030
+npm install
+npm start
 ```
 
-Endpoints (diagrama UML): `POST /api/inferencia`, `GET /api/inferencia/historico`,
-`GET /api/inferencia/{id}/caixas` (+ `GET /:id`, `DELETE /:id`, `GET /api/stats`, `GET /api/health`).
-Detalhes em `backend/README.md`.
+Por padrão, a API fica disponível em `http://localhost:3030`. A porta pode ser alterada pela variável de ambiente `PORT`.
 
-### Conectar o app ao servidor
+### 2. Modelo ONNX
 
-| Ambiente | URL na Tela 1 |
-|----------|---------------|
-| Emulador Android | `http://10.0.2.2:3030/` (localhost do host) |
-| Dispositivo físico (mesma rede) | `http://IP_DO_SEU_PC:3030/` |
-| Dispositivo físico (USB) | `adb reverse tcp:3030 tcp:3030` → `http://127.0.0.1:3030/` |
+O arquivo do modelo **não está versionado neste repositório**. Para usar o modelo embarcado, copie-o para:
 
-O envio é automático após cada inferência (RF6). Se o servidor estiver fora do ar,
-a sessão fica salva no Room como **"Pendente"** e pode ser reenviada em
-Histórico → **"Enviar pendentes"** ou importada com **"Importar do servidor"**.
-
----
-
-## 6. Como executar o app (Android Studio)
-
-1. Abra a pasta `android/` no Android Studio (Koala ou superior, JDK 17).
-2. Aguarde a sincronização do Gradle (wrapper 8.9).
-3. Copie o `best.onnx` para `app/src/main/assets/` (Opção A) ou use a Opção B.
-4. Rode em um **emulador ou dispositivo com Android 8.0+ (API 26)**.
-5. Suba o backend (`backend/`) e confira a URL na Tela 1.
-
-Gerar APK: `Build → Build Bundle(s) / APK(s) → Build APK(s)`.
-
----
-
-## 7. Estrutura do projeto
-
-```
-android/
-├── app/src/main/
-│   ├── assets/                     # best.onnx (você adiciona) + labels.txt
-│   ├── res/                        # ícone adaptativo, tema base, file_paths
-│   └── java/br/unirv/capsafe/
-│       ├── MainActivity.kt
-│       ├── navigation/CapSafeApp.kt        # Bottom Nav + rotas das 4 telas
-│       ├── ui/theme/                       # DESIGN SYSTEM "Obra Segura"
-│       │   ├── Color.kt  Type.kt  Shape.kt  Theme.kt
-│       ├── ui/components/CommonComponents.kt
-│       ├── ui/detect/                      # Tela 1 (config/entrada) + ViewModel
-│       ├── ui/result/                      # Tela 2 (resultado gráfico)
-│       ├── ui/history/                     # Tela 3 (histórico) + ViewModel
-│       ├── ui/details/                     # Tela 4 (detalhamento geométrico)
-│       ├── inference/YoloOnnxDetector.kt   # RF1/RF4 — pipeline ONNX + NMS + anotação
-│       ├── data/
-│       │   ├── model/ (BoundingBox, InferenceResult, DTOs)
-│       │   ├── local/ (Room: Entities, DAO, Database)
-│       │   ├── remote/ (Retrofit: InferenceApi, ApiClient)
-│       │   ├── AppPrefs.kt  InferenceRepository.kt (RF6/RF7)
-│       └── util/AppUtils.kt
-└── backend/                        # API REST Node/Express (JSON, porta 3030)
+```text
+app/src/main/assets/best.onnx
 ```
 
-## 8. Payload de comunicação (referência do enunciado, seção 4)
+Os rótulos em `app/src/main/assets/labels.txt` precisam estar exatamente na mesma ordem das classes usadas no treinamento. A configuração atual é:
+
+```text
+capacete
+cabeca
+pessoa
+```
+
+Como alternativa, o aplicativo permite selecionar um arquivo `.onnx` armazenado no dispositivo.
+
+### 3. Aplicativo Android
+
+1. Abra a raiz deste repositório no Android Studio.
+2. Aguarde a sincronização do Gradle.
+3. Adicione o modelo conforme a etapa anterior ou selecione-o pela interface.
+4. Execute o módulo `app` em um emulador ou dispositivo.
+5. Configure o endereço do backend no aplicativo:
+   - emulador Android: `http://10.0.2.2:3030/`;
+   - dispositivo físico na mesma rede: `http://<IP_DO_COMPUTADOR>:3030/`;
+   - dispositivo físico via USB: execute `adb reverse tcp:3030 tcp:3030` e use `http://127.0.0.1:3030/`.
+
+## API
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `POST` | `/api/inferencia` | Salva uma sessão e suas caixas delimitadoras |
+| `GET` | `/api/inferencia/historico` | Lista o histórico, com filtros opcionais `limite` e `modelo` |
+| `GET` | `/api/inferencia/:id` | Retorna uma sessão e suas caixas |
+| `GET` | `/api/inferencia/:id/caixas` | Retorna apenas as caixas de uma sessão |
+| `DELETE` | `/api/inferencia/:id` | Remove uma sessão e suas caixas |
+| `GET` | `/api/stats` | Retorna estatísticas agregadas |
+| `GET` | `/api/health` | Verifica se o serviço está respondendo |
+
+Exemplo simplificado do payload enviado pelo aplicativo:
 
 ```json
 {
-  "id_sessao": "sessao_20260918_230601123",
+  "id_sessao": "sessao_exemplo_001",
   "data_hora": "2026-09-18T23:06:00Z",
   "nome_modelo": "best.onnx",
-  "tempo_execucao_ms": 909,
-  "total_objetos": 2,
+  "tempo_execucao_ms": 850,
+  "total_objetos": 1,
   "confianca_media": 0.9,
-  "dimensao_imagem": { "largura_px": 1080, "altura_px": 1920 },
+  "dimensao_imagem": {
+    "largura_px": 1080,
+    "altura_px": 1920
+  },
   "caixas_delimitadoras": [
     {
       "id_caixa": 1,
       "rotulo_classe": "capacete",
-      "confianca": 0.93,
+      "confianca": 0.9,
       "largura_px": 120.5,
-      "altura_px": 45.0,
+      "altura_px": 45,
       "centroide_x": 210.25,
       "centroide_y": 422.5,
       "area_px2": 5422.5
@@ -179,9 +167,29 @@ android/
 }
 ```
 
-## 9. Equipe e entrega
+## Testes
 
-- Equipe: Felipe Martins e Maria Eduarda.
-- Submissão: repositórios públicos no GitHub (App + Backend) e APK.
-- Dica de repositório: separe `capSafe-android` (esta pasta) e `capSafe-backend`
-  em dois repositórios, ou use um repositório único com as pastas em `apps/`.
+Os testes de domínio do backend não exigem Android SDK, emulador ou modelo ONNX:
+
+```bash
+node --test backend/test/inference-domain.test.js
+```
+
+Eles cobrem validação do payload, normalização de sessões e caixas, substituição de uma sessão reenviada, ordenação/filtro do histórico e estatísticas agregadas.
+
+## Limitações conhecidas
+
+- **Modelo não incluído:** o repositório não distribui `best.onnx`; é necessário fornecer um modelo compatível e respeitar a ordem dos rótulos.
+- **Qualidade não medida publicamente:** não há neste repositório um relatório reproduzível de precisão, recall, mAP ou desempenho por dispositivo. Portanto, nenhuma métrica de qualidade é reivindicada aqui.
+- **Dependência do treinamento:** resultados variam conforme dataset, iluminação, distância, oclusão, ângulo da câmera e limiar de confiança.
+- **Backend de protótipo:** a persistência em JSON é simples para estudo e demonstração, mas não oferece autenticação, transações, controle de concorrência nem a robustez esperada de um banco de dados em produção.
+- **Rede local:** os endereços de exemplo usam HTTP em rede local/emulador. Uma implantação real exigiria HTTPS, autenticação, autorização e políticas de retenção de dados.
+- **Privacidade:** a inferência é local, mas os metadados das sessões são enviados ao backend configurado. Em uso real, seria necessário definir consentimento, finalidade e prazo de retenção.
+
+## Equipe
+
+Projeto acadêmico desenvolvido por **Felipe Martins** e **Maria Eduarda Costa Tolêdo**.
+
+## English summary
+
+CapSafe is an Android prototype that checks helmet use with on-device computer vision. It runs a YOLOv8 model exported to ONNX, draws bounding boxes for helmets, uncovered heads, and people, stores inspection history locally with Room, and syncs inference metadata to a Node.js/Express API. The model file is not included in this repository, and no accuracy or performance metrics are claimed without a reproducible evaluation report.
